@@ -179,140 +179,36 @@
   changed_when: false
 
 
-- name: Check ceph-volume metadata for each configured device
-  ansible.builtin.script: check_osd_device.sh {{ item }} {{ ceph_conf_fsid.stdout }}
-  loop: "{{ ceph_osd_devices }}"
-  register: osd_device_check
-  changed_when: false
-  failed_when: false
-  when:
-    - has_osd_devices
-    - ceph_osd_devices is defined
-    - ceph_osd_devices | length > 0
-
-- name: Set facts for devices with active running OSDs
-  ansible.builtin.set_fact:
-    devices_with_active_osds: "{{ devices_with_active_osds | default([]) + [item.item] }}"
-  loop: "{{ osd_device_check.results }}"
-  when:
-    - has_osd_devices
-    - item.stdout is defined
-    - "'OSD_ACTIVE' in item.stdout"
-
-- name: Set facts for devices with valid but inactive OSDs
-  ansible.builtin.set_fact:
-    devices_with_valid_osds: "{{ devices_with_valid_osds | default([]) + [item.item] }}"
-  loop: "{{ osd_device_check.results }}"
-  when:
-    - has_osd_devices
-    - item.stdout is defined
-    - "'OSD_EXISTS' in item.stdout"
-
-- name: Set facts for devices with stale OSDs (different cluster or failed)
-  ansible.builtin.set_fact:
-    devices_with_stale_osds: "{{ devices_with_stale_osds | default([]) + [item.item] }}"
-  loop: "{{ osd_device_check.results }}"
-  when:
-    - has_osd_devices
-    - item.stdout is defined
-    - "'OSD_STALE' in item.stdout"
-
-- name: Display device scan results
-  ansible.builtin.debug:
-    msg: |
-      Devices with ACTIVE OSDs (skipped): {{ devices_with_active_osds | default([]) }}
-      Devices with valid inactive OSDs (will be activated): {{ devices_with_valid_osds | default([]) }}
-      Devices with stale OSDs (will be wiped): {{ devices_with_stale_osds | default([]) }}
+- name: Classify OSD devices and stop on any doubt
+  ansible.builtin.include_tasks: classify_devices.yml
   when: has_osd_devices
 
-- name: Forcefully clean stale Ceph LVM and disk metadata
-  ansible.builtin.shell: |
-    set -o pipefail
-    DEVICE="{{ item }}"
-    DEVNAME=$(basename "$DEVICE")
-    echo "Forcefully cleaning $DEVICE for Ceph OSD..."
-
-    # Find OSD IDs tied to this device
-    STALE_OSD_IDS=$(ceph-volume lvm list 2>/dev/null | awk -v dev="$DEVNAME" '
-      /osd id/      { id=$3 }
-      /devices/       { if ($0 ~ dev && id != "") print id }
-    ' | sort -u)
-    for osd_id in $STALE_OSD_IDS; do
-      echo "Stopping and disabling stale ceph-osd@$osd_id for device $DEVNAME"
-      systemctl stop "ceph-osd@$osd_id" 2>/dev/null || true
-      systemctl disable "ceph-osd@$osd_id" 2>/dev/null || true
-    done
-
-    # Remove LVM structures
-    for lv in $(lvs --noheadings -o lv_name,vg_name,devices 2>/dev/null | grep "$DEVNAME" | awk '{print $2"/"$1}' || true); do
-      echo "Removing stale LV /dev/$lv"
-      lvremove -f -y "/dev/$lv" 2>/dev/null || true
-    done
-    for vg in $(vgs --noheadings -o vg_name,pv_name 2>/dev/null | grep "$DEVNAME" | awk '{print $1}' || true); do
-      echo "Removing stale VG $vg"
-      vgremove -f -y "$vg" 2>/dev/null || true
-    done
-
-    pvremove -f -y "$DEVICE" 2>/dev/null || true
-    wipefs -a "$DEVICE" 2>/dev/null || true
-    dd if=/dev/zero of="$DEVICE" bs=1M count=100 2>/dev/null || true
-    sync
-
-    for osd_id in $STALE_OSD_IDS; do
-      osd_dir="/var/lib/ceph/osd/ceph-$osd_id"
-      if [ -d "$osd_dir" ]; then
-        echo "Removing stale OSD dir $osd_dir"
-        rm -rf "$osd_dir"
-      fi
-    done
-
-    echo "Done cleaning $DEVICE"
-  args:
+- name: Erase OSDs of another cluster (only with ceph_osd_allow_wipe)
+  ansible.builtin.script:
+    cmd: "wipe_foreign_osd.sh {{ item.device | quote }}"
     executable: /bin/bash
-  loop: "{{ ceph_osd_devices }}"
+  loop: "{{ osd_devices_info | default([]) | selectattr('state', 'equalto', 'foreign') | list }}"
   when:
     - has_osd_devices
-    - ceph_osd_devices is defined
-    - ceph_osd_devices | length > 0
-    - item in (devices_with_stale_osds | default([]))
+    - ceph_osd_allow_wipe | bool
   become: true
   changed_when: true
-  failed_when: false
 
-- name: Prepare OSD devices (if available)
-  ansible.builtin.shell: |
-    ceph-volume lvm create --data {{ item }}
-  args:
-    executable: /bin/bash
-  loop: "{{ ceph_osd_devices }}"
-  when:
-    - has_osd_devices
-    - ceph_osd_devices is defined
-    - ceph_osd_devices | length > 0
-    - item not in (devices_with_active_osds | default([]))
-    - item not in (devices_with_valid_osds | default([]))
+- name: Create OSDs on empty or just erased devices
+  ansible.builtin.command:
+    argv: [ceph-volume, lvm, create, --data, "{{ item.device }}"]
+  loop: "{{ osd_devices_info | default([]) | selectattr('state', 'in', ['empty', 'foreign']) | list }}"
+  when: has_osd_devices
   become: true
   changed_when: true
-  failed_when: false
 
-- name: Discover prepared OSD FSIDs
-  ansible.builtin.shell: |
-    ceph-volume lvm list 2>/dev/null | awk '/osd fsid/{print $3}'
-  register: prepared_osd_fsids
-  changed_when: false
-  ignore_errors: true
-  become: true
-
-- name: Activate prepared OSDs by FSID
-  ansible.builtin.shell: |
-    ceph-volume lvm activate {{ item }}
-  loop: "{{ prepared_osd_fsids.stdout_lines | default([]) }}"
-  when:
-    - has_osd_devices
-    - prepared_osd_fsids.stdout_lines | length > 0
+- name: Activate existing OSDs that are not running
+  ansible.builtin.command:
+    argv: [ceph-volume, lvm, activate, "{{ item.osd_id }}", "{{ item.osd_fsid }}"]
+  loop: "{{ osd_devices_info | default([]) | selectattr('state', 'equalto', 'exists') | list }}"
+  when: has_osd_devices
   become: true
   changed_when: true
-  failed_when: false
 
 - name: Discover OSD ids for started OSDs
   ansible.builtin.shell: |
@@ -348,7 +244,7 @@
   failed_when: false
   when:
     - has_osd_devices
-    - (devices_with_stale_osds | default([])) | length > 0 or (devices_with_valid_osds | default([])) | length > 0
+    - osd_devices_info | default([]) | rejectattr('state', 'equalto', 'active') | list | length > 0
 
 - name: Confirm monitor-only setup
   ansible.builtin.debug:
