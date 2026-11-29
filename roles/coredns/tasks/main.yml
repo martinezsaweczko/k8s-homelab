@@ -1,0 +1,52 @@
+---
+# The MicroK8s add-on runs one CoreDNS pod and does not set replicas, so this patch
+# survives "microk8s enable dns". It must not be applied with that command: on a
+# clustered node it also restarts kubelet.
+- name: Count registered Kubernetes nodes
+  kubernetes.core.k8s_info:
+    api_version: v1
+    kind: Node
+    kubeconfig: "{{ coredns_kubeconfig }}"
+    verify_ssl: false
+  register: coredns_nodes
+  environment:
+    KUBECONFIG: "{{ coredns_kubeconfig }}"
+    PYTHONHTTPSVERIFY: "0"
+
+- name: Stop if the nodes could not be counted
+  ansible.builtin.assert:
+    that: coredns_nodes.resources | default([]) | length > 0
+    fail_msg: "Could not count the Kubernetes nodes, so the CoreDNS replicas are unknown."
+    quiet: true
+
+- name: Run CoreDNS on different nodes
+  kubernetes.core.k8s:
+    state: patched
+    api_version: apps/v1
+    kind: Deployment
+    name: coredns
+    namespace: kube-system
+    kubeconfig: "{{ coredns_kubeconfig }}"
+    verify_ssl: false
+    definition:
+      spec:
+        replicas: "{{ [coredns_nodes.resources | length, coredns_max_replicas | int] | min }}"
+        template:
+          spec:
+            # Failed nodes are ignored, and only pods of the same version are counted
+            # so a rollout cannot block itself.
+            topologySpreadConstraints:
+              - maxSkew: 1
+                topologyKey: kubernetes.io/hostname
+                whenUnsatisfiable: DoNotSchedule
+                nodeTaintsPolicy: Honor
+                matchLabelKeys:
+                  - pod-template-hash
+                labelSelector:
+                  matchLabels:
+                    k8s-app: kube-dns
+    wait: true
+    wait_timeout: 180
+  environment:
+    KUBECONFIG: "{{ coredns_kubeconfig }}"
+    PYTHONHTTPSVERIFY: "0"
