@@ -17,6 +17,11 @@
   tags:
     - kubernetes
 
+- name: Spread CoreDNS across nodes
+  import_playbook: coredns.yml
+  tags:
+    - kubernetes
+
 - name: Setup MetalLB Load Balancer
   import_playbook: metallb.yml
   tags:

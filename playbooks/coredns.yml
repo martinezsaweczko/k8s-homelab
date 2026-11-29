@@ -1,0 +1,6 @@
+---
+- name: Spread CoreDNS across nodes
+  hosts: k8s_masters[0]
+  gather_facts: false
+  roles:
+    - coredns
