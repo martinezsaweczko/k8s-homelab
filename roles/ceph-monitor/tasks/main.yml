@@ -51,10 +51,14 @@
   register: ceph_mon_status
   failed_when: false
   changed_when: false
+  check_mode: false
 
 - name: Set fact to skip monitor initialization if already running
   ansible.builtin.set_fact:
     ceph_monitor_running: "{{ ceph_mon_status.rc | default(1) == 0 }}"
+
+- name: Protect existing monitor data
+  ansible.builtin.import_tasks: guard_data.yml
 
 # PRIMARY: run once on the first ceph monitor to create fsid, ceph.conf, keyrings and monmap
 - name: Check if cluster already has an FSID in ceph.conf (primary)
@@ -282,29 +286,8 @@
   when: inventory_hostname == groups['ceph_monitors'][0] and not ceph_monitor_running
   run_once: true
 
-- name: Check if /tmp/monmap exists on primary
-  ansible.builtin.stat:
-    path: /tmp/monmap
-  register: monmap_file_stat
-  when: inventory_hostname == groups['ceph_monitors'][0]
-  run_once: true
-
-- name: Fetch primary ceph files to controller
-  ansible.builtin.fetch:
-    src: "{{ item.src }}"
-    dest: /tmp/ceph-setup/primary/
-    flat: true
-  with_items:
-    - { src: "/etc/ceph/ceph.conf" }
-    - { src: "/etc/ceph/ceph.mon.keyring" }
-    - { src: "/etc/ceph/ceph.client.admin.keyring" }
-    - { src: "/tmp/monmap" }
-  when:
-    - inventory_hostname == groups['ceph_monitors'][0]
-    - item.src != '/tmp/monmap' or monmap_file_stat.stat.exists | default(false)
-  run_once: true
-
-# SECONDARY: copy files from controller (populated from primary) to other monitors and initialize
+# SECONDARY: read files directly from the primary and initialize the other monitors.
+# Uses delegation, so it also works with --limit (e.g. replacing a dead node).
 - name: Wait for primary SSH to be reachable (others)
   when: inventory_hostname != groups['ceph_monitors'][0] and not ceph_monitor_running
   ansible.builtin.wait_for:
@@ -312,37 +295,73 @@
     port: 22
     timeout: 120
 
-- name: Copy ceph.conf from controller to monitor
+- name: Read Ceph configuration and keyrings from primary monitor
   become: true
-  ansible.builtin.copy:
-    src: /tmp/ceph-setup/primary/ceph.conf
-    dest: /etc/ceph/ceph.conf
-    owner: root
-    group: root
-    mode: "0644"
-  when: inventory_hostname != groups['ceph_monitors'][0] and not ceph_monitor_running
-
-- name: Copy monmap to /tmp/monmap on host
-  become: true
-  ansible.builtin.copy:
-    src: /tmp/ceph-setup/primary/monmap
-    dest: /tmp/monmap
-    owner: root
-    group: root
-    mode: "0644"
-  when: inventory_hostname != groups['ceph_monitors'][0] and not ceph_monitor_running
-
-- name: Copy keyrings to monitor
-  become: true
-  ansible.builtin.copy:
-    src: /tmp/ceph-setup/primary/{{ item }}
-    dest: /etc/ceph/{{ item }}
-    owner: root
-    group: root
-    mode: "0600"
-  with_items:
+  ansible.builtin.slurp:
+    src: "/etc/ceph/{{ item }}"
+  loop:
+    - ceph.conf
     - ceph.mon.keyring
     - ceph.client.admin.keyring
+  register: primary_ceph_files
+  delegate_to: "{{ groups['ceph_monitors'][0] }}"
+  no_log: true
+  when: inventory_hostname != groups['ceph_monitors'][0] and not ceph_monitor_running
+
+# Use the live monmap. Only when this same run created the cluster (no quorum yet)
+# fall back to the one the primary was created with. Either way it must belong to
+# the cluster in ceph.conf.
+- name: Read monmap from primary monitor
+  become: true
+  ansible.builtin.shell: |
+    set -euo pipefail
+    map=$(mktemp)
+    trap 'rm -f "$map"' EXIT
+    if ! timeout 20 ceph mon getmap -o "$map" >/dev/null 2>&1; then
+      if [ "$NEW_CLUSTER" != "yes" ]; then
+        echo "no quorum: refusing to initialize a monitor from an old monmap" >&2
+        exit 1
+      fi
+      cp /tmp/monmap "$map"
+    fi
+    want=$(awk -F= '/^[[:space:]]*fsid[[:space:]]*=/ {gsub(/[[:space:]]/, "", $2); print $2; exit}' /etc/ceph/ceph.conf)
+    got=$(monmaptool --print "$map" | awk '$1 == "fsid" {print $2}')
+    if [ -z "$want" ] || [ "$want" != "$got" ]; then
+      echo "monmap fsid '$got' does not match ceph.conf fsid '$want'" >&2
+      exit 1
+    fi
+    base64 -w0 "$map"
+  args:
+    executable: /bin/bash
+  environment:
+    NEW_CLUSTER: "{{ 'yes' if hostvars[groups['ceph_monitors'][0]].ceph_monitor_new_cluster | default(false) | bool else 'no' }}"
+  register: primary_monmap
+  changed_when: false
+  delegate_to: "{{ groups['ceph_monitors'][0] }}"
+  when: inventory_hostname != groups['ceph_monitors'][0] and not ceph_monitor_running
+
+- name: Write Ceph configuration and keyrings to monitor
+  become: true
+  ansible.builtin.copy:
+    content: "{{ item.content | b64decode }}"
+    dest: "/etc/ceph/{{ item.item }}"
+    owner: root
+    group: root
+    mode: "{{ '0644' if item.item == 'ceph.conf' else '0600' }}"
+  loop: "{{ primary_ceph_files.results | default([]) }}"
+  no_log: true
+  when: inventory_hostname != groups['ceph_monitors'][0] and not ceph_monitor_running
+
+# Decoded on the host: a monmap is binary and must not pass through text templating
+- name: Write monmap to /tmp/monmap on host
+  become: true
+  ansible.builtin.shell: |
+    set -euo pipefail
+    base64 -d > /tmp/monmap
+  args:
+    executable: /bin/bash
+    stdin: "{{ primary_monmap.stdout }}"
+  changed_when: true
   when: inventory_hostname != groups['ceph_monitors'][0] and not ceph_monitor_running
 
 - name: Create monitor data directory
@@ -354,20 +373,6 @@
     group: ceph
     mode: "0750"
   when: inventory_hostname != groups['ceph_monitors'][0] and not ceph_monitor_running
-
-- name: Clean monitor data directory if not empty (secondary)
-  become: true
-  ansible.builtin.shell: |
-    set -o pipefail
-    mon_dir="/var/lib/ceph/mon/ceph-{{ hostvars[inventory_hostname].get('ansible_hostname', inventory_hostname) }}"
-    if [ -d "$mon_dir" ] && [ "$(ls -A "$mon_dir" 2>/dev/null | wc -l)" -gt 0 ]; then
-      echo "Cleaning stale monitor data"
-      rm -rf "${mon_dir:?}"/*
-    fi
-  args:
-    executable: /bin/bash
-  when: inventory_hostname != groups['ceph_monitors'][0] and not ceph_monitor_running
-  changed_when: true
 
 - name: Initialize monitor (mkfs) on secondary
   become: true

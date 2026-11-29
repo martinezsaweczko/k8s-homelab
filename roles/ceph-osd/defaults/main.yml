@@ -2,3 +2,7 @@
 # Ceph OSD defaults
 ceph_osds_count: 1
 ceph_osd_devices: []
+
+# Permit ERASING devices that hold an OSD of ANOTHER cluster. Devices of the current
+# cluster are never wiped. Pass it on the command line only, never commit it as true.
+ceph_osd_allow_wipe: false

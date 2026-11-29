@@ -1,7 +1,7 @@
 ---
 # Ceph CSI RBD Integration with Kubernetes
 ceph_csi_namespace: ceph-csi-rbd
-ceph_csi_rbd_version: v3.15.1
+ceph_csi_chart_version: 3.17.1 # both charts; change it deliberately
 ceph_k8s_namespace: default
 ceph_k8s_pool: kubernetes
 ceph_k8s_client: kubernetes

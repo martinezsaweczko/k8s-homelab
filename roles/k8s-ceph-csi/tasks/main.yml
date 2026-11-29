@@ -114,15 +114,29 @@
     PYTHONHTTPSVERIFY: "0"
   no_log: true
 
-- name: Detect ready Kubernetes nodes
-  ansible.builtin.command: kubectl --kubeconfig {{ kubeconfig_path }} get nodes --no-headers 2>/dev/null | awk '$2=="Ready" {print $1}' | wc -l
-  register: ready_nodes
-  changed_when: false
-  failed_when: false
+# Registered nodes, not Ready ones: a dead node must not scale the provisioners down.
+- name: Count registered Kubernetes nodes
+  kubernetes.core.k8s_info:
+    api_version: v1
+    kind: Node
+    kubeconfig: "{{ kubeconfig_path }}"
+    verify_ssl: false
+  register: ceph_csi_nodes
+  environment:
+    KUBECONFIG: "{{ kubeconfig_path }}"
+    PYTHONHTTPSVERIFY: "0"
 
+- name: Stop if the nodes could not be counted
+  ansible.builtin.assert:
+    that: ceph_csi_nodes.resources | default([]) | length > 0
+    fail_msg: "Could not count the Kubernetes nodes, so the provisioner replicas are unknown."
+    quiet: true
+
+# The charts already require one provisioner per node when replicaCount > 1. Do not set
+# provisioner.affinity: it would be added to that block.
 - name: Set provisioner replicas based on node count
   ansible.builtin.set_fact:
-    ceph_csi_provisioner_replicas: "{{ 1 if (ready_nodes.stdout | int) <= 1 else 3 }}"
+    ceph_csi_provisioner_replicas: "{{ [ceph_csi_nodes.resources | length, 3] | min }}"
 
 # - name: Remove existing Ceph CSI RBD Helm release if present
 #   kubernetes.core.helm:
@@ -142,6 +156,7 @@
   kubernetes.core.helm:
     name: ceph-csi-rbd
     chart_ref: ceph-csi/ceph-csi-rbd
+    chart_version: "{{ ceph_csi_chart_version }}"
     release_namespace: "{{ ceph_csi_namespace }}"
     values:
       kubeletDir: /var/snap/microk8s/common/var/lib/kubelet
@@ -152,7 +167,7 @@
           monitors:
             - "{{ ceph_monitors }}"
       provisioner:
-        replicaCount: "{{ ceph_csi_provisioner_replicas }}"
+        replicaCount: "{{ ceph_csi_provisioner_replicas | int }}"
       nodeplugin:
         hostNetwork: true
         tolerations:
@@ -200,28 +215,6 @@
     PYTHONHTTPSVERIFY: "0"
   failed_when: false
   run_once: true
-
-- name: Ensure provisioner replicas match node count
-  kubernetes.core.k8s:
-    kind: Deployment
-    name: ceph-csi-rbd-provisioner
-    namespace: "{{ ceph_csi_namespace }}"
-    kubeconfig: "{{ kubeconfig_path }}"
-    verify_ssl: false
-    definition:
-      apiVersion: apps/v1
-      kind: Deployment
-      metadata:
-        name: ceph-csi-rbd-provisioner
-        namespace: "{{ ceph_csi_namespace }}"
-      spec:
-        replicas: "{{ ceph_csi_provisioner_replicas }}"
-  environment:
-    KUBECONFIG: "{{ kubeconfig_path }}"
-    PYTHONHTTPSVERIFY: "0"
-  when: ceph_csi_helm_install is defined and ceph_csi_provisioner_replicas is defined
-  register: scaled_provisioner
-  failed_when: false
 
 - name: Wait for CSI provisioner to be ready
   kubernetes.core.k8s_info:
@@ -323,6 +316,7 @@
   kubernetes.core.helm:
     name: ceph-csi-cephfs
     chart_ref: ceph-csi/ceph-csi-cephfs
+    chart_version: "{{ ceph_csi_chart_version }}"
     release_namespace: "{{ ceph_csi_cephfs_namespace }}"
     values:
       kubeletDir: /var/snap/microk8s/common/var/lib/kubelet
@@ -333,7 +327,7 @@
           monitors:
             - "{{ ceph_monitors }}"
       provisioner:
-        replicaCount: "{{ ceph_csi_provisioner_replicas }}"
+        replicaCount: "{{ ceph_csi_provisioner_replicas | int }}"
       nodeplugin:
         hostNetwork: true
         tolerations:

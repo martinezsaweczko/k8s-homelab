@@ -1,0 +1,83 @@
+---
+# Monitor data is never erased. A stopped monitor that has data is started; only an
+# empty one may be initialized. Anything unclear stops the run.
+- name: Look for existing monitor data on this host
+  become: true
+  ansible.builtin.find:
+    paths: "/var/lib/ceph/mon/ceph-{{ ansible_hostname | default(inventory_hostname) }}"
+    file_type: any
+    hidden: true
+  register: ceph_monitor_data
+  when: not ceph_monitor_running
+
+- name: Refuse incomplete monitor data
+  ansible.builtin.assert:
+    that: "'store.db' in (ceph_monitor_data.files | map(attribute='path') | map('basename'))"
+    fail_msg: >-
+      /var/lib/ceph/mon has files for this monitor but no store.db. It may be a failed
+      initialization or damaged data. Inspect it and move it away by hand.
+    quiet: true
+  when:
+    - not ceph_monitor_running
+    - ceph_monitor_data.files | length > 0
+
+- name: Record whether this monitor is empty
+  ansible.builtin.set_fact:
+    ceph_monitor_empty: "{{ not ceph_monitor_running and ceph_monitor_data.files | length == 0 }}"
+
+# The primary creates a new cluster, so every monitor must be empty. Peers are checked
+# even with --limit, and an unreachable peer stops the run.
+- name: Look for monitor data on every monitor before creating a cluster
+  become: true
+  ansible.builtin.find:
+    paths: /var/lib/ceph/mon
+    file_type: file
+    recurse: true
+    hidden: true
+  delegate_to: "{{ mon }}"
+  loop: "{{ groups['ceph_monitors'] }}"
+  loop_control:
+    loop_var: mon
+  register: ceph_monitor_peer_data
+  when:
+    - inventory_hostname == groups['ceph_monitors'][0]
+    - ceph_monitor_empty | bool
+
+- name: Refuse to create a cluster when any monitor has data
+  ansible.builtin.assert:
+    that: ceph_monitor_peer_data.results | map(attribute='matched') | sum == 0
+    fail_msg: >-
+      The primary monitor is empty but another monitor already has data. Continuing would
+      create a new cluster. To replace the primary, join it to the existing cluster by hand.
+    quiet: true
+  when:
+    - inventory_hostname == groups['ceph_monitors'][0]
+    - ceph_monitor_empty | bool
+
+- name: Record that this run creates the cluster
+  ansible.builtin.set_fact:
+    ceph_monitor_new_cluster: "{{ inventory_hostname == groups['ceph_monitors'][0] and ceph_monitor_empty | bool }}"
+
+- name: Start a stopped monitor that has data
+  become: true
+  ansible.builtin.systemd:
+    name: "ceph-mon@{{ ansible_hostname | default(inventory_hostname) }}"
+    enabled: true
+    state: started
+  when: not ceph_monitor_running and not ceph_monitor_empty | bool
+
+# The admin socket answers without quorum, so several stopped monitors can be recovered.
+- name: Check that the started monitor answers
+  become: true
+  ansible.builtin.command:
+    cmd: "ceph --admin-daemon /var/run/ceph/ceph-mon.{{ ansible_hostname | default(inventory_hostname) }}.asok mon_status"
+  register: ceph_monitor_answer
+  until: ceph_monitor_answer.rc == 0
+  retries: 12
+  delay: 5
+  changed_when: false
+  when: not ceph_monitor_running and not ceph_monitor_empty | bool
+
+- name: Skip initialization of a monitor that has data
+  ansible.builtin.set_fact:
+    ceph_monitor_running: "{{ not ceph_monitor_empty | bool }}"

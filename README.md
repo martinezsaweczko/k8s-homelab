@@ -32,6 +32,14 @@ Automated installation and configuration of Kubernetes and Ceph clusters using A
 - ✅ **Multi-OS support**: Fedora, Ubuntu, RHEL
 - ✅ CI/CD ready with GitHub Actions workflow
 
+## Cluster Overview
+
+Sketch of the running cluster (3 nodes): traffic enters through the Envoy gateways, matches an HTTPRoute, reaches a Service and lands on a pod. It also shows the MetalLB LoadBalancers, Ceph CSI storage, monitoring and platform namespaces.
+
+![Cluster map](docs/cluster-map.svg)
+
+> Snapshot taken from the live cluster on 2026-10-23. It is not generated automatically, so refresh it when workloads change.
+
 ## Documentation
 
 See [SETUP.md](SETUP.md) for detailed setup and usage instructions.

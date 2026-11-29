@@ -1,0 +1,42 @@
+---
+# Read-only. Decides what each configured device is and stops the play on any doubt,
+# before anything is wiped, created or activated.
+
+- name: Require a valid cluster FSID
+  ansible.builtin.assert:
+    that:
+      - ceph_conf_fsid.stdout is match('^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$')
+    fail_msg: "Cannot read the cluster fsid from /etc/ceph/ceph.conf. Nothing was changed."
+
+- name: Classify each configured device
+  ansible.builtin.script:
+    cmd: "check_osd_device.py {{ item | quote }} {{ ceph_conf_fsid.stdout | quote }}"
+    executable: python3
+  loop: "{{ ceph_osd_devices }}"
+  register: osd_device_check
+  changed_when: false
+  check_mode: false
+
+- name: Collect device states
+  ansible.builtin.set_fact:
+    osd_devices_info: "{{ osd_device_check.results | map(attribute='stdout') | map('from_json') | list }}"
+
+- name: Display device states
+  ansible.builtin.debug:
+    msg: "{{ osd_devices_info }}"
+
+- name: Refuse devices that hold data the role does not recognize
+  ansible.builtin.assert:
+    that:
+      - osd_devices_info | rejectattr('state', 'in', ['active', 'exists', 'foreign', 'empty']) | list | length == 0
+    fail_msg: >-
+      A configured device is in use by something other than a known Ceph OSD.
+      Check ceph_osd_devices. Nothing was changed.
+
+- name: Refuse to wipe another cluster's OSD without explicit permission
+  ansible.builtin.assert:
+    that:
+      - ceph_osd_allow_wipe | bool or osd_devices_info | selectattr('state', 'equalto', 'foreign') | list | length == 0
+    fail_msg: >-
+      A configured device holds an OSD of another Ceph cluster. To ERASE it, run again
+      with -e ceph_osd_allow_wipe=true and --limit to this host. Nothing was changed.
