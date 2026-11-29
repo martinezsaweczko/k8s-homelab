@@ -1,0 +1,9 @@
+---
+# Not part of site.yml: it restarts MicroK8s services, one node at a time.
+- name: Harden MicroK8s against a dqlite leader crash
+  hosts: k8s_masters
+  gather_facts: false
+  serial: 1
+  any_errors_fatal: true
+  roles:
+    - microk8s-resilience
