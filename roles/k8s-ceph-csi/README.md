@@ -65,7 +65,7 @@ Default values in `roles/k8s-ceph-csi/defaults/main.yml`:
 | Variable                 | Default                  | Description                             |
 |--------------------------|--------------------------|-----------------------------------------|
 | `ceph_csi_namespace`     | ceph-csi-rbd             | CSI driver namespace                    |
-| `ceph_csi_rbd_version`   | v3.15.1                  | CSI RBD version                         |
+| `ceph_csi_chart_version` | 3.17.1                   | RBD and CephFS chart version            |
 | `ceph_k8s_namespace`     | default                  | Kubernetes namespace for test resources |
 | `ceph_k8s_pool`          | kubernetes               | Ceph RBD pool                           |
 | `ceph_k8s_client`        | kubernetes               | Ceph client user                        |
