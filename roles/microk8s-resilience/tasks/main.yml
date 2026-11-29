@@ -1,0 +1,114 @@
+---
+# Works on one node at a time (serial: 1 in the playbook): a node is only touched, and the
+# next one only starts, while the whole cluster is healthy.
+- name: Require a healthy cluster before touching this node
+  ansible.builtin.script:
+    cmd: cluster_health.py
+    executable: python3
+  register: microk8s_resilience_before
+  until: microk8s_resilience_before.rc == 0
+  retries: 3
+  delay: "{{ microk8s_resilience_health_delay }}"
+  changed_when: false
+  check_mode: false
+
+- name: Read the watchdog in use
+  ansible.builtin.slurp:
+    src: /sys/class/watchdog/watchdog0/identity
+  register: microk8s_resilience_watchdog
+
+- name: Require a watchdog that was proven to reset this machine
+  ansible.builtin.assert:
+    that: microk8s_resilience_watchdog.content | b64decode | trim in microk8s_resilience_watchdogs
+    fail_msg: "watchdog0 is {{ microk8s_resilience_watchdog.content | b64decode | trim }}, which is not proven."
+    quiet: true
+
+- name: Block iTCO_wdt so it can never become watchdog0
+  ansible.builtin.copy:
+    dest: /etc/modprobe.d/blacklist-itco-wdt.conf
+    content: |
+      # Tested: it does not reset the machine. watchdog0 must be the one that does.
+      blacklist iTCO_wdt
+    owner: root
+    group: root
+    mode: "0644"
+
+- name: Drop connections to a dead dqlite leader in about 30 s
+  ansible.posix.sysctl:
+    name: net.ipv4.tcp_retries2
+    value: "{{ microk8s_resilience_tcp_retries2 }}"
+    sysctl_file: /etc/sysctl.d/90-dqlite-failover.conf
+    sysctl_set: true
+    reload: false
+
+- name: Keep the k8s-dqlite watch alive through a leader change
+  ansible.builtin.lineinfile:
+    path: "{{ microk8s_resilience_args_dir }}/k8s-dqlite"
+    regexp: '^--watch-query-timeout='
+    line: "--watch-query-timeout={{ microk8s_resilience_watch_query_timeout }}"
+
+- name: Give the controllers time to survive a leader change
+  ansible.builtin.lineinfile:
+    path: "{{ microk8s_resilience_args_dir }}/{{ item }}"
+    regexp: '^--leader-elect-renew-deadline='
+    line: "--leader-elect-renew-deadline={{ microk8s_resilience_renew_deadline }}"
+  loop:
+    - kube-controller-manager
+    - kube-scheduler
+
+- name: Check whether k8s-dqlite runs with the current settings
+  ansible.builtin.script:
+    cmd: "restart_needed.sh snap.microk8s.daemon-k8s-dqlite {{ microk8s_resilience_args_dir }}/k8s-dqlite"
+  register: microk8s_resilience_dqlite
+  changed_when: false
+  check_mode: false
+
+- name: Check whether kubelite runs with the current settings
+  ansible.builtin.script:
+    cmd: >-
+      restart_needed.sh snap.microk8s.daemon-kubelite
+      {{ microk8s_resilience_args_dir }}/kube-controller-manager
+      {{ microk8s_resilience_args_dir }}/kube-scheduler
+  register: microk8s_resilience_kubelite
+  changed_when: false
+  check_mode: false
+
+- name: Restart k8s-dqlite
+  ansible.builtin.command: snap restart microk8s.daemon-k8s-dqlite
+  when: microk8s_resilience_dqlite.stdout | trim == 'yes'
+  changed_when: true
+
+- name: Require a healthy cluster after restarting k8s-dqlite
+  ansible.builtin.script:
+    cmd: cluster_health.py
+    executable: python3
+  register: microk8s_resilience_middle
+  until: microk8s_resilience_middle.rc == 0
+  retries: "{{ microk8s_resilience_health_retries }}"
+  delay: "{{ microk8s_resilience_health_delay }}"
+  changed_when: false
+  when: microk8s_resilience_dqlite.stdout | trim == 'yes'
+
+- name: Restart kubelite
+  ansible.builtin.command: snap restart microk8s.daemon-kubelite
+  when: microk8s_resilience_kubelite.stdout | trim == 'yes'
+  changed_when: true
+
+# A node keeps its last Ready status for about 40 s after its kubelet stops.
+- name: Let a failed restart become visible
+  ansible.builtin.pause:
+    seconds: 60
+  when: >-
+    microk8s_resilience_dqlite.stdout | trim == 'yes'
+    or microk8s_resilience_kubelite.stdout | trim == 'yes'
+
+- name: Require a healthy cluster before the next node
+  ansible.builtin.script:
+    cmd: cluster_health.py
+    executable: python3
+  register: microk8s_resilience_after
+  until: microk8s_resilience_after.rc == 0
+  retries: "{{ microk8s_resilience_health_retries }}"
+  delay: "{{ microk8s_resilience_health_delay }}"
+  changed_when: false
+  check_mode: false

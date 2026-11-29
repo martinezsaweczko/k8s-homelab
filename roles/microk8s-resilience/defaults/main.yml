@@ -1,0 +1,11 @@
+---
+microk8s_resilience_args_dir: /var/snap/microk8s/current/args
+microk8s_resilience_tcp_retries2: 6
+microk8s_resilience_watch_query_timeout: 10m
+microk8s_resilience_renew_deadline: 45s
+# Watchdogs proven to reset these machines. iTCO_wdt was tested and does not.
+microk8s_resilience_watchdogs:
+  - intel_oc_wdt
+  - SP5100 TCO timer
+microk8s_resilience_health_retries: 30
+microk8s_resilience_health_delay: 10
