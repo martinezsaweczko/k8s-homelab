@@ -252,3 +252,99 @@ ceph config set global mon_allow_pool_size_one true
 ceph osd pool set kubernetes size 1
 Error EPERM: WARNING: setting pool size 1 could lead to data loss without recovery. If you are *ABSOLUTELY CERTAIN* that is what you want, pass the flag --yes-i-really-mean-it.
 ceph osd pool set kubernetes size 1 --yes-i-really-mean-it
+
+## Known issue: healthy nodes become NotReady after a node dies (frozen k8s-dqlite)
+
+When the node that leads the MicroK8s database (dqlite) dies without closing its
+connections (power cut, hard reset, unplugged cable), the API servers on the **surviving**
+nodes can freeze. They keep answering, but with old data. It does not recover by itself.
+
+Seen on this cluster on 2026-11-29. Status checked that day: **no released MicroK8s has the fix.**
+
+### Affected versions
+
+| MicroK8s | k8s-dqlite | Affected |
+|----------|------------|----------|
+| 1.25 - 1.32 | 1.0.4 - 1.3.5 | No |
+| 1.33 | 1.3.5 | No, except builds from 2025-07-18 to 2025-08-13 (1.7.0) |
+| **1.34, 1.35, 1.36** | 1.8.0 - 1.8.1 | **Yes** |
+
+Source: upstream issue #379. This cluster ran MicroK8s **v1.35.6 (snap revision 9072)**, where the
+sources pin k8s-dqlite 1.8.1. Upgrading to 1.36 does not help: it pins the same version.
+
+### Symptoms
+
+- Nodes that are running fine show `NotReady` (`NodeStatusUnknown`), while their leases in
+  `kube-node-lease` keep renewing.
+- New pods stay `Pending` and controllers do nothing. Existing pods keep running.
+- `/readyz` and `/livez` still return `ok`, so health checks do not notice.
+
+### Confirm it
+
+Run on **each** control-plane node, twice, about 30 seconds apart:
+
+```bash
+for q in '?resourceVersion=0&limit=1' '?limit=1'; do
+  microk8s kubectl get --raw "/api/v1/nodes$q" | grep -o '"resourceVersion":"[0-9]*"' | head -1
+done
+```
+
+The first line is the API server's cache, the second is the database. **Frozen: the first number
+is identical in both runs while the second grows.** A gap in a single run is normal, even a large
+one, as long as the first number moves in the next run.
+
+### Recover
+
+Restart the database service on every frozen node, **one node after the other, without long
+pauses**. Containers keep running.
+
+```bash
+snap restart microk8s.daemon-k8s-dqlite
+sleep 45
+microk8s kubectl get nodes
+```
+
+If that node is still `NotReady` after about a minute, also run there:
+`snap restart microk8s.daemon-kubelite`. It was not needed in this incident: both nodes became
+`Ready` after restarting k8s-dqlite alone.
+
+- **Be quick between nodes.** Once one node is live again, its controller may taint the nodes that
+  are still frozen. Pods on them are evicted 5 minutes later, even though those nodes are healthy.
+- Start with the nodes that are not the dqlite leader. Never restart two at the same time.
+- Until all nodes are `Ready`, do not reboot, drain or power off nodes, force-delete pods or
+  detach volumes. A frozen node may still be running them.
+
+### What happened here
+
+Times in UTC, 2026-11-29. Three control-plane nodes, all dqlite voters.
+
+| Time | Event |
+|------|-------|
+| 17:52 | k8s3 hard-reset by a watchdog test. k8s1 and k8s2 log dqlite timeouts and their caches freeze |
+| 17:53 | All three nodes are marked `NotReady`. k8s3 returns and becomes `Ready` |
+| 17:58:51 | k8s-dqlite restarted on k8s2, `Ready` at 17:59:41 |
+| 17:59:43 | k8s2's controller taints healthy k8s1 with `NoExecute` |
+| 18:01:39 | k8s-dqlite restarted on k8s1, `Ready` at 18:02:28, taint removed and nothing evicted |
+| 18:03:01 | kubelite also restarted on k8s1, after it was already `Ready` |
+
+No pods or data were lost. Hard-resetting k8s1 and k8s2 earlier that day did not trigger it. The
+likely reason is that they were not the dqlite leader, but this was not confirmed.
+
+### Possible mitigations (reported upstream, not applied or tested here)
+
+- `net.ipv4.tcp_retries2=6`: drops connections to a dead leader in about 30 s instead of about
+  15 min. It affects the host's other connections too, including Ceph and SSH.
+- `--watch-query-timeout=10m` for k8s-dqlite. Not enough alone if the leader stays away longer.
+- `--leader-elect-renew-deadline=45s` for the controller manager and scheduler (now 30 s).
+
+**Do not enable automatic node remediation (for example Medik8s) until a hard crash of the dqlite
+leader has been tested and the API stays live.** It would decide based on frozen data.
+
+### References
+
+- [k8s-dqlite #379](https://github.com/canonical/k8s-dqlite/issues/379): affected versions and
+  pending fixes. Check here for a release
+- [k8s-dqlite #364](https://github.com/canonical/k8s-dqlite/issues/364): watches stop for good after a stall
+- [k8s-dqlite #373](https://github.com/canonical/k8s-dqlite/issues/373): writes hang after a hard leader failure
+- [MicroK8s #5352](https://github.com/canonical/microk8s/issues/5352): nodes stay `NotReady` on 1.35
+- [MicroK8s #4596](https://github.com/canonical/microk8s/issues/4596): similar report on 1.28, closed in 2024
