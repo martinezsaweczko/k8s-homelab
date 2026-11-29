@@ -51,10 +51,14 @@
   register: ceph_mon_status
   failed_when: false
   changed_when: false
+  check_mode: false
 
 - name: Set fact to skip monitor initialization if already running
   ansible.builtin.set_fact:
     ceph_monitor_running: "{{ ceph_mon_status.rc | default(1) == 0 }}"
+
+- name: Protect existing monitor data
+  ansible.builtin.import_tasks: guard_data.yml
 
 # PRIMARY: run once on the first ceph monitor to create fsid, ceph.conf, keyrings and monmap
 - name: Check if cluster already has an FSID in ceph.conf (primary)
@@ -304,8 +308,8 @@
   no_log: true
   when: inventory_hostname != groups['ceph_monitors'][0] and not ceph_monitor_running
 
-# Prefer the live monmap. On first deployment there is no quorum yet, so fall
-# back to the one the primary was created with. Either way it must belong to
+# Use the live monmap. Only when this same run created the cluster (no quorum yet)
+# fall back to the one the primary was created with. Either way it must belong to
 # the cluster in ceph.conf.
 - name: Read monmap from primary monitor
   become: true
@@ -314,6 +318,10 @@
     map=$(mktemp)
     trap 'rm -f "$map"' EXIT
     if ! timeout 20 ceph mon getmap -o "$map" >/dev/null 2>&1; then
+      if [ "$NEW_CLUSTER" != "yes" ]; then
+        echo "no quorum: refusing to initialize a monitor from an old monmap" >&2
+        exit 1
+      fi
       cp /tmp/monmap "$map"
     fi
     want=$(awk -F= '/^[[:space:]]*fsid[[:space:]]*=/ {gsub(/[[:space:]]/, "", $2); print $2; exit}' /etc/ceph/ceph.conf)
@@ -325,6 +333,8 @@
     base64 -w0 "$map"
   args:
     executable: /bin/bash
+  environment:
+    NEW_CLUSTER: "{{ 'yes' if hostvars[groups['ceph_monitors'][0]].ceph_monitor_new_cluster | default(false) | bool else 'no' }}"
   register: primary_monmap
   changed_when: false
   delegate_to: "{{ groups['ceph_monitors'][0] }}"
@@ -363,20 +373,6 @@
     group: ceph
     mode: "0750"
   when: inventory_hostname != groups['ceph_monitors'][0] and not ceph_monitor_running
-
-- name: Clean monitor data directory if not empty (secondary)
-  become: true
-  ansible.builtin.shell: |
-    set -o pipefail
-    mon_dir="/var/lib/ceph/mon/ceph-{{ hostvars[inventory_hostname].get('ansible_hostname', inventory_hostname) }}"
-    if [ -d "$mon_dir" ] && [ "$(ls -A "$mon_dir" 2>/dev/null | wc -l)" -gt 0 ]; then
-      echo "Cleaning stale monitor data"
-      rm -rf "${mon_dir:?}"/*
-    fi
-  args:
-    executable: /bin/bash
-  when: inventory_hostname != groups['ceph_monitors'][0] and not ceph_monitor_running
-  changed_when: true
 
 - name: Initialize monitor (mkfs) on secondary
   become: true
