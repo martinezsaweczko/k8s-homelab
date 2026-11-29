@@ -1,0 +1,37 @@
+---
+- name: Validate the mode
+  ansible.builtin.assert:
+    that: dqlite_freeze_guard_mode in ['log', 'enforce']
+    quiet: true
+
+- name: Install the guard
+  ansible.builtin.copy:
+    src: dqlite-freeze-guard.py
+    dest: /usr/local/sbin/dqlite-freeze-guard
+    owner: root
+    group: root
+    mode: "0755"
+
+- name: Install the guard service
+  ansible.builtin.template:
+    src: dqlite-freeze-guard.service.j2
+    dest: /etc/systemd/system/dqlite-freeze-guard.service
+    owner: root
+    group: root
+    mode: "0644"
+
+- name: Install the guard timer
+  ansible.builtin.copy:
+    src: dqlite-freeze-guard.timer
+    dest: /etc/systemd/system/dqlite-freeze-guard.timer
+    owner: root
+    group: root
+    mode: "0644"
+  register: dqlite_freeze_guard_timer
+
+- name: Enable the guard timer
+  ansible.builtin.systemd:
+    name: dqlite-freeze-guard.timer
+    daemon_reload: true
+    enabled: true
+    state: "{{ 'restarted' if dqlite_freeze_guard_timer is changed else 'started' }}"

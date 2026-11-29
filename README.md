@@ -330,12 +330,31 @@ Times in UTC, 2026-11-29. Three control-plane nodes, all dqlite voters.
 No pods or data were lost. Hard-resetting k8s1 and k8s2 earlier that day did not trigger it. The
 likely reason is that they were not the dqlite leader, but this was not confirmed.
 
-### Possible mitigations (reported upstream, not applied or tested here)
+### Mitigations (applied on 2026-11-29, not proven here yet)
+
+Reported upstream. No crash of the dqlite leader has been tested with them on this cluster.
 
 - `net.ipv4.tcp_retries2=6`: drops connections to a dead leader in about 30 s instead of about
   15 min. It affects the host's other connections too, including Ceph and SSH.
-- `--watch-query-timeout=10m` for k8s-dqlite. Not enough alone if the leader stays away longer.
-- `--leader-elect-renew-deadline=45s` for the controller manager and scheduler (now 30 s).
+- `--watch-query-timeout=10m` for k8s-dqlite (default 20 s). Not enough alone if the leader stays
+  away longer.
+- `--leader-elect-renew-deadline=45s` for the controller manager and scheduler (was 30 s).
+
+Apply them with `playbooks/microk8s-resilience.yml`, one node at a time and only while the cluster is
+healthy. It is not part of `site.yml`, so **run it after replacing or adding a node, and after a
+MicroK8s update**.
+
+`playbooks/dqlite-freeze-guard.yml` installs a check that runs every 15 seconds on each node. In its
+default `log` mode it only reports: `journalctl -t dqlite-freeze-guard`. With
+`-e dqlite_freeze_guard_mode=enforce` it restarts that node's own k8s-dqlite.
+
+Find the dqlite leader before any crash test, so that it is not a node running important pods:
+
+```bash
+D=/snap/microk8s/current; B=/var/snap/microk8s/current/var/kubernetes/backend
+LD_LIBRARY_PATH=$D/lib:$D/usr/lib:$D/usr/lib/x86_64-linux-gnu $D/bin/dqlite \
+  -c $B/cluster.crt -k $B/cluster.key -s file://$B/cluster.yaml k8s ".leader"
+```
 
 **Do not enable automatic node remediation (for example Medik8s) until a hard crash of the dqlite
 leader has been tested and the API stays live.** It would decide based on frozen data.

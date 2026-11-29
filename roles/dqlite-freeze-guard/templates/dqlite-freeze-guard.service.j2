@@ -1,0 +1,10 @@
+# {{ ansible_managed }}
+[Unit]
+Description=Detect a frozen MicroK8s API cache
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/dqlite-freeze-guard --mode {{ dqlite_freeze_guard_mode }}
+StateDirectory=dqlite-freeze-guard
+SyslogIdentifier=dqlite-freeze-guard
+TimeoutStartSec=180
