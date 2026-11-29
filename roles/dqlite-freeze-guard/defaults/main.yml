@@ -1,0 +1,3 @@
+---
+# log: only writes what it would do. enforce: restarts this node's k8s-dqlite.
+dqlite_freeze_guard_mode: log

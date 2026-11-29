@@ -96,8 +96,8 @@
 
 # A node keeps its last Ready status for about 40 s after its kubelet stops.
 - name: Let a failed restart become visible
-  ansible.builtin.pause:
-    seconds: 60
+  ansible.builtin.wait_for: # not pause: Ctrl+C would leave that one waiting for a key
+    timeout: 60
   when: >-
     microk8s_resilience_dqlite.stdout | trim == 'yes'
     or microk8s_resilience_kubelite.stdout | trim == 'yes'

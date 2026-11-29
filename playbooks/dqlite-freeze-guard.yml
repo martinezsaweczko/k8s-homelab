@@ -1,0 +1,9 @@
+---
+# Not part of site.yml. Starts in log mode, which changes nothing in the cluster.
+- name: Install the frozen API cache guard
+  hosts: k8s_masters
+  gather_facts: false
+  serial: 1
+  any_errors_fatal: true
+  roles:
+    - dqlite-freeze-guard
