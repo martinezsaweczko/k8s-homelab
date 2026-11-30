@@ -1,0 +1,9 @@
+---
+# Decides where the Medik8s agent may run. See medik8s_agent_enabled in group_vars/k8s_masters.yml.
+- name: Label the nodes for Medik8s
+  hosts: k8s_masters
+  gather_facts: false
+  serial: 1
+  any_errors_fatal: true
+  roles:
+    - medik8s-labels

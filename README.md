@@ -370,6 +370,11 @@ admin key in its error.
 Automatic node remediation (for example Medik8s) would decide based on frozen data if this happens
 again. **Keep it paused unless the API stays live in these tests.**
 
+`site.yml` labels every node (tag `medik8s-labels`): `node-role.kubernetes.io/worker`, and
+`remediation.medik8s.io/exclude-from-remediation=true` while `medik8s_agent_enabled` is `false`.
+**Pausing a NodeHealthCheck does not stop the agents**: they can reboot their own node. Only these
+labels keep them off. Never remove the worker label while agents run.
+
 ### A pod is stuck because its node died
 
 A pod with an RBD disk cannot start elsewhere while the dead node still holds the disk: it stays

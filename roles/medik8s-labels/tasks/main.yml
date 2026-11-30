@@ -1,0 +1,42 @@
+---
+# An agent that knows no peers reboots its node during an API outage, and peers are found by the
+# worker label. That label is therefore always set, and first.
+- name: Read the node labels
+  ansible.builtin.command: microk8s kubectl get node {{ node_hostname }} -o json
+  register: medik8s_labels_node
+  changed_when: false
+  check_mode: false
+  retries: 12
+  delay: 10
+  until: medik8s_labels_node.rc == 0
+
+- name: Set the worker label, so that agents can find each other
+  ansible.builtin.command: microk8s kubectl label node {{ node_hostname }} node-role.kubernetes.io/worker=
+  when: "'node-role.kubernetes.io/worker' not in medik8s_labels_current"
+  changed_when: true
+  vars:
+    medik8s_labels_current: "{{ (medik8s_labels_node.stdout | from_json).metadata.labels }}"
+
+- name: Keep the Medik8s agent off this node
+  ansible.builtin.command: >-
+    microk8s kubectl label node {{ node_hostname }} --overwrite
+    remediation.medik8s.io/exclude-from-remediation=true homelab.remediation/agent-
+  when:
+    - not medik8s_agent_enabled | bool
+    - medik8s_labels_current['remediation.medik8s.io/exclude-from-remediation'] | default('') != 'true'
+      or 'homelab.remediation/agent' in medik8s_labels_current
+  changed_when: true
+  vars:
+    medik8s_labels_current: "{{ (medik8s_labels_node.stdout | from_json).metadata.labels }}"
+
+- name: Allow the Medik8s agent on this node
+  ansible.builtin.command: >-
+    microk8s kubectl label node {{ node_hostname }} --overwrite
+    homelab.remediation/agent=enabled remediation.medik8s.io/exclude-from-remediation-
+  when:
+    - medik8s_agent_enabled | bool
+    - medik8s_labels_current['homelab.remediation/agent'] | default('') != 'enabled'
+      or 'remediation.medik8s.io/exclude-from-remediation' in medik8s_labels_current
+  changed_when: true
+  vars:
+    medik8s_labels_current: "{{ (medik8s_labels_node.stdout | from_json).metadata.labels }}"
