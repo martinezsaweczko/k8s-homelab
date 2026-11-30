@@ -12,17 +12,6 @@
   changed_when: false
   check_mode: false
 
-- name: Read the watchdog in use
-  ansible.builtin.slurp:
-    src: /sys/class/watchdog/watchdog0/identity
-  register: microk8s_resilience_watchdog
-
-- name: Require a watchdog that was proven to reset this machine
-  ansible.builtin.assert:
-    that: microk8s_resilience_watchdog.content | b64decode | trim in microk8s_resilience_watchdogs
-    fail_msg: "watchdog0 is {{ microk8s_resilience_watchdog.content | b64decode | trim }}, which is not proven."
-    quiet: true
-
 - name: Block iTCO_wdt so it can never become watchdog0
   ansible.builtin.copy:
     dest: /etc/modprobe.d/blacklist-itco-wdt.conf
@@ -32,6 +21,19 @@
     owner: root
     group: root
     mode: "0644"
+
+- name: Read the watchdog in use
+  ansible.builtin.slurp:
+    src: /sys/class/watchdog/watchdog0/identity
+  register: microk8s_resilience_watchdog
+
+- name: Require a watchdog that was proven to reset this machine
+  ansible.builtin.assert:
+    that: microk8s_resilience_watchdog.content | b64decode | trim in microk8s_resilience_watchdogs
+    fail_msg: >-
+      watchdog0 is {{ microk8s_resilience_watchdog.content | b64decode | trim }}, which is not proven.
+      If that is iTCO_wdt, it is now blocked: reboot this node and run this again.
+    quiet: true
 
 - name: Drop connections to a dead dqlite leader in about 30 s
   ansible.posix.sysctl:

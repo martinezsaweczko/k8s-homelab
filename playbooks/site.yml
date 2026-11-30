@@ -36,3 +36,14 @@
   import_playbook: k8s-ceph-csi.yml
   tags:
     - k8s-ceph-csi
+
+# Last on purpose: these need the whole cluster installed and healthy.
+- name: Install the frozen API cache guard
+  import_playbook: dqlite-freeze-guard.yml
+  tags:
+    - freeze-guard
+
+- name: Harden MicroK8s against a dqlite leader crash
+  import_playbook: microk8s-resilience.yml
+  tags:
+    - resilience

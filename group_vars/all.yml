@@ -11,7 +11,7 @@ k8s_version: "1.28"
 helm_version: "3.13.3"
 container_runtime: "containerd"
 pod_network_cidr: "10.244.0.0/16"
-k8s_microk8s_channel: "stable"
+k8s_microk8s_channel: "1.35/stable"
 
 # Ceph settings
 ceph_version: "quincy"
