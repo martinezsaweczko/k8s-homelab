@@ -22,6 +22,12 @@
   tags:
     - kubernetes
 
+- name: Label the nodes for Medik8s
+  import_playbook: medik8s-labels.yml
+  tags:
+    - kubernetes
+    - medik8s-labels
+
 - name: Setup MetalLB Load Balancer
   import_playbook: metallb.yml
   tags:

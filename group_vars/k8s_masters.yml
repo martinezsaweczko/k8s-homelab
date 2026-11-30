@@ -16,3 +16,6 @@ metallb_enabled: true
 
 # Frozen API cache guard. log: only reports. enforce: restarts this node's k8s-dqlite.
 dqlite_freeze_guard_mode: log
+
+# false: no Medik8s agent on any node. true: agents run, and each one may reboot its own node.
+medik8s_agent_enabled: false

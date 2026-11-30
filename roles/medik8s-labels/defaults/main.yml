@@ -1,0 +1,3 @@
+---
+# false: the Medik8s agent cannot run on the node. true: it can, and it may reboot that node by itself.
+medik8s_agent_enabled: false
