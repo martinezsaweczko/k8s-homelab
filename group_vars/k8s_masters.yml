@@ -1,6 +1,6 @@
 ---
 # Kubernetes Master node variables
-k8s_microk8s_channel: "stable"
+k8s_microk8s_channel: "1.35/stable"
 
 # Enable DNS for service discovery
 enable_dns: true
@@ -13,3 +13,6 @@ enable_rbac: true
 
 # Enable MetalLB Load Balancer
 metallb_enabled: true
+
+# Frozen API cache guard. log: only reports. enforce: restarts this node's k8s-dqlite.
+dqlite_freeze_guard_mode: log

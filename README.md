@@ -330,9 +330,11 @@ Times in UTC, 2026-11-29. Three control-plane nodes, all dqlite voters.
 No pods or data were lost. Hard-resetting k8s1 and k8s2 earlier that day did not trigger it. The
 likely reason is that they were not the dqlite leader, but this was not confirmed.
 
-### Mitigations (applied on 2026-11-29, not proven here yet)
+### Mitigations (applied on 2026-11-29)
 
-Reported upstream. No crash of the dqlite leader has been tested with them on this cluster.
+Reported upstream. With them, the API stayed live in two crashes of the dqlite leader (k8s2) on
+2026-11-30: a hard reset and an 11 minute power cut. Two runs are good evidence, not proof. The
+guard below stayed silent, correctly, but **has never seen a real freeze**.
 
 - `net.ipv4.tcp_retries2=6`: drops connections to a dead leader in about 30 s instead of about
   15 min. It affects the host's other connections too, including Ceph and SSH.
@@ -340,13 +342,19 @@ Reported upstream. No crash of the dqlite leader has been tested with them on th
   away longer.
 - `--leader-elect-renew-deadline=45s` for the controller manager and scheduler (was 30 s).
 
-Apply them with `playbooks/microk8s-resilience.yml`, one node at a time and only while the cluster is
-healthy. It is not part of `site.yml`, so **run it after replacing or adding a node, and after a
-MicroK8s update**.
+`site.yml` applies them as its last step (tag `resilience`), one node at a time and only while the
+cluster is healthy. Services restart only if a setting changed. **Run
+`playbooks/microk8s-resilience.yml` after a MicroK8s update** to check them again. Every node needs
+`/dev/watchdog0` to be a watchdog listed in `roles/microk8s-resilience/defaults/main.yml`, so this
+step fails on the Vagrant VMs.
 
-`playbooks/dqlite-freeze-guard.yml` installs a check that runs every 15 seconds on each node. In its
+MicroK8s is pinned to `k8s_microk8s_channel` and held. `snap refresh microk8s` ignores the hold, so
+never run it on two nodes at once.
+
+`site.yml` also installs a check (tag `freeze-guard`) that runs every 15 seconds on each node. In its
 default `log` mode it only reports: `journalctl -t dqlite-freeze-guard`. With
-`-e dqlite_freeze_guard_mode=enforce` it restarts that node's own k8s-dqlite.
+`dqlite_freeze_guard_mode: enforce` in `group_vars/k8s_masters.yml` it restarts that node's own
+k8s-dqlite. Change it there and not with `-e`, or the next run undoes it.
 
 Find the dqlite leader before any crash test, so that it is not a node running important pods:
 
@@ -356,8 +364,33 @@ LD_LIBRARY_PATH=$D/lib:$D/usr/lib:$D/usr/lib/x86_64-linux-gnu $D/bin/dqlite \
   -c $B/cluster.crt -k $B/cluster.key -s file://$B/cluster.yaml k8s ".leader"
 ```
 
-**Do not enable automatic node remediation (for example Medik8s) until a hard crash of the dqlite
-leader has been tested and the API stays live.** It would decide based on frozen data.
+Set `LD_LIBRARY_PATH` only for that command, never with `export`: `ceph` then fails and prints the
+admin key in its error.
+
+Automatic node remediation (for example Medik8s) would decide based on frozen data if this happens
+again. **Keep it paused unless the API stays live in these tests.**
+
+### A pod is stuck because its node died
+
+A pod with an RBD disk cannot start elsewhere while the dead node still holds the disk: it stays
+`ContainerCreating` with a `Multi-Attach` error. On 2026-11-29 it did not recover by itself.
+
+1. Make sure the API is not frozen (see "Confirm it").
+2. **Make sure the node is really off, at the machine itself.** If it is only unreachable it may
+   still be writing, and two writers corrupt the disk.
+3. Release its disks:
+
+```bash
+microk8s kubectl taint nodes <node> node.kubernetes.io/out-of-service=nodeshutdown:NoExecute
+```
+
+4. When the pods run again and the node is back and `Ready`, remove the taint:
+
+```bash
+microk8s kubectl taint nodes <node> node.kubernetes.io/out-of-service:NoExecute-
+```
+
+To see which address holds a disk: `rbd status kubernetes/<image>`.
 
 ### References
 

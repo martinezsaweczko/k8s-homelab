@@ -1,5 +1,5 @@
 ---
-# Not part of site.yml. Starts in log mode, which changes nothing in the cluster.
+# Log mode by default, which changes nothing in the cluster. See group_vars/k8s_masters.yml.
 - name: Install the frozen API cache guard
   hosts: k8s_masters
   gather_facts: false

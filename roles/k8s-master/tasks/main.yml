@@ -39,12 +39,25 @@
       community.general.snap:
         name: microk8s
         classic: true
-        channel: "{{ k8s_microk8s_channel | default('stable') }}"
+        # Keep the exact track: with "stable" the module sees a mismatch and refreshes,
+        # on every node at once and ignoring the hold.
+        channel: "{{ k8s_microk8s_channel }}"
       register: microk8s_install
       until: microk8s_install is succeeded
       retries: 3
       delay: 10
       notify: Wait for MicroK8s to initialize
+
+    - name: Read the MicroK8s snap status
+      ansible.builtin.command: snap list microk8s
+      register: microk8s_snap
+      changed_when: false
+      check_mode: false
+
+    - name: Hold MicroK8s so it never updates by itself
+      ansible.builtin.command: snap refresh --hold microk8s
+      when: not microk8s_snap.stdout_lines[-1].split()[-1] is search('(^|,)held(,|$)')
+      changed_when: true
 
     - name: Add user to microk8s group
       ansible.builtin.user:

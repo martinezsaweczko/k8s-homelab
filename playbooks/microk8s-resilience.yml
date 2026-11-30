@@ -1,5 +1,5 @@
 ---
-# Not part of site.yml: it restarts MicroK8s services, one node at a time.
+# Last step of site.yml. Restarts MicroK8s services only if a setting changed, one node at a time.
 - name: Harden MicroK8s against a dqlite leader crash
   hosts: k8s_masters
   gather_facts: false
