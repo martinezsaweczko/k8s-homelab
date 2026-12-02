@@ -367,17 +367,78 @@ LD_LIBRARY_PATH=$D/lib:$D/usr/lib:$D/usr/lib/x86_64-linux-gnu $D/bin/dqlite \
 Set `LD_LIBRARY_PATH` only for that command, never with `export`: `ceph` then fails and prints the
 admin key in its error.
 
-Automatic node remediation (for example Medik8s) would decide based on frozen data if this happens
-again. **Keep it paused unless the API stays live in these tests.**
+Medik8s (see "Automatic node remediation" below) may act on stale node states while the API is
+frozen. `minHealthy: 2` limits it to one node at a time. If you see a freeze, try to pause it
+first. That may not work while the API hangs, so do not wait for it: recover as above.
+
+### References
+
+- [k8s-dqlite #379](https://github.com/canonical/k8s-dqlite/issues/379): affected versions and
+  pending fixes. Check here for a release
+- [k8s-dqlite #364](https://github.com/canonical/k8s-dqlite/issues/364): watches stop for good after a stall
+- [k8s-dqlite #373](https://github.com/canonical/k8s-dqlite/issues/373): writes hang after a hard leader failure
+- [MicroK8s #5352](https://github.com/canonical/microk8s/issues/5352): nodes stay `NotReady` on 1.35
+- [MicroK8s #4596](https://github.com/canonical/microk8s/issues/4596): similar report on 1.28, closed in 2024
+
+## Automatic node remediation (Medik8s)
+
+Live since 2026-12-02. When a node stays `NotReady` or `Unknown` for 5 minutes, Medik8s reboots it
+(if it is still running) and then moves its pods and releases its Ceph disks.
+
+| Step | After the node fails |
+|------|----------------------|
+| Node marked `Unknown` (Kubernetes) | about 40 s |
+| Remediation starts (`duration: 300s` in the NodeHealthCheck) | about 6 min |
+| Disks released, pods start elsewhere (`safeTimeToAssumeNodeRebootedSeconds: 300`) | about 11.5 min |
+
+Tested on 2026-12-02 by cutting k8s2's power: the test pod ran on k8s3 after 11 min 40 s with all
+its data, and Medik8s cleaned up when k8s2 came back. **Not tested yet:** a pulled network cable,
+and a crash of the dqlite leader. Alertmanager is disabled, so **a remediation is not announced**.
+
+The settings live in the Flux repo (`k8s-homelab-gitops`), in
+`cluster/infrastructure/medik8s-config/`:
+
+- `node-healthcheck.yaml`: which nodes, when (5 min), at most one at a time (`minHealthy: 2`), and
+  the pause.
+- `self-node-remediation-config.yaml`: where agents run, how they check the API, and the 300 s
+  before disks are released.
+
+### Check it
+
+```bash
+microk8s kubectl get nhc nodes                 # Enabled, or Paused / Remediating
+microk8s kubectl get snr -A                    # one entry per node being remediated now
+microk8s kubectl get nodes -o custom-columns=NAME:.metadata.name,TAINTS:.spec.taints[*].key
+```
+
+### Pause it
+
+For maintenance, or when something looks wrong. A pause stops new remediations. One already
+running continues.
+
+- **Lasting:** add `pauseRequests` to `node-healthcheck.yaml` in Git (the comment there shows how).
+- **Right now:**
+
+```bash
+microk8s kubectl patch nodehealthcheck nodes --type=merge \
+  -p '{"spec":{"pauseRequests":["<reason>"]}}'
+# Remove the pause again:
+microk8s kubectl patch nodehealthcheck nodes --type=json \
+  -p '[{"op":"remove","path":"/spec/pauseRequests"}]'
+```
+
+Flux may undo a pause made with `kubectl` at its next sync. Check with `kubectl get nhc nodes`.
+
+### The agents
 
 `site.yml` labels every node (tag `medik8s-labels`): `node-role.kubernetes.io/worker`, and
 `remediation.medik8s.io/exclude-from-remediation=true` while `medik8s_agent_enabled` is `false`.
-**Pausing a NodeHealthCheck does not stop the agents**: they can reboot their own node. Only these
+**Pausing the NodeHealthCheck does not stop the agents**: they can reboot their own node. Only these
 labels keep them off. Never remove the worker label while agents run.
 
-Agents run on all three nodes since 2026-12-02 (`medik8s_agent_enabled: true`). Each one arms its
-node's hardware watchdog (60 s). A node reboots itself when it cannot reach the API for about 90 s
-and neither peer answers.
+Agents run on all three nodes (`medik8s_agent_enabled: true`). Each one arms its node's hardware
+watchdog (60 s). A node reboots itself when it cannot reach the API for about 90 s and neither peer
+answers.
 
 To switch the agent off on one node, for example before maintenance:
 
@@ -394,12 +455,20 @@ An agent that is killed or crashes does not disarm it, and the node reboots 60 s
 new agent pod starts in time. So switch the agent off before anything that may kill containers
 on that node, such as `microk8s stop` or a MicroK8s upgrade.
 
+**Before rebooting a node on purpose**, pause the NodeHealthCheck too if the node may stay
+`NotReady` for more than 5 minutes. Otherwise Medik8s remediates it while it boots.
+
 ### A pod is stuck because its node died
 
 A pod with an RBD disk cannot start elsewhere while the dead node still holds the disk: it stays
-`ContainerCreating` with a `Multi-Attach` error. On 2026-11-29 it did not recover by itself.
+`Terminating` or `ContainerCreating` with a `Multi-Attach` error. **Medik8s normally handles this
+within about 11.5 minutes: wait for it.** While `kubectl get snr -A` lists the node, do not set the
+taint below by hand.
 
-1. Make sure the API is not frozen (see "Confirm it").
+Release the disks by hand only when Medik8s will not: it is paused, two nodes are unhealthy
+(`minHealthy`), or the node has no agent.
+
+1. Make sure the API is not frozen (see "Confirm it" above).
 2. **Make sure the node is really off, at the machine itself.** If it is only unreachable it may
    still be writing, and two writers corrupt the disk.
 3. Release its disks:
@@ -415,12 +484,3 @@ microk8s kubectl taint nodes <node> node.kubernetes.io/out-of-service:NoExecute-
 ```
 
 To see which address holds a disk: `rbd status kubernetes/<image>`.
-
-### References
-
-- [k8s-dqlite #379](https://github.com/canonical/k8s-dqlite/issues/379): affected versions and
-  pending fixes. Check here for a release
-- [k8s-dqlite #364](https://github.com/canonical/k8s-dqlite/issues/364): watches stop for good after a stall
-- [k8s-dqlite #373](https://github.com/canonical/k8s-dqlite/issues/373): writes hang after a hard leader failure
-- [MicroK8s #5352](https://github.com/canonical/microk8s/issues/5352): nodes stay `NotReady` on 1.35
-- [MicroK8s #4596](https://github.com/canonical/microk8s/issues/4596): similar report on 1.28, closed in 2024
