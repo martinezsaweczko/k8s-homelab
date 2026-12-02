@@ -18,4 +18,4 @@ metallb_enabled: true
 dqlite_freeze_guard_mode: log
 
 # false: no Medik8s agent on any node. true: agents run, and each one may reboot its own node.
-medik8s_agent_enabled: false
+medik8s_agent_enabled: true
