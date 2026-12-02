@@ -375,6 +375,25 @@ again. **Keep it paused unless the API stays live in these tests.**
 **Pausing a NodeHealthCheck does not stop the agents**: they can reboot their own node. Only these
 labels keep them off. Never remove the worker label while agents run.
 
+Agents run on all three nodes since 2026-12-02 (`medik8s_agent_enabled: true`). Each one arms its
+node's hardware watchdog (60 s). A node reboots itself when it cannot reach the API for about 90 s
+and neither peer answers.
+
+To switch the agent off on one node, for example before maintenance:
+
+```bash
+ansible-playbook -i inventories/hosts.yml playbooks/medik8s-labels.yml --limit homelab2 \
+  -e medik8s_agent_enabled=false --vault-password-file .vault-pass \
+  -e ansible_user=$ssh_user -e ansible_password=$ssh_password
+```
+
+Wait until that node's `self-node-remediation-ds-*` pod is gone: it disarms the watchdog when it
+stops normally. Run it again with `true` afterwards. To keep it off, change `group_vars` instead.
+
+An agent that is killed or crashes does not disarm it, and the node reboots 60 s later unless a
+new agent pod starts in time. So switch the agent off before anything that may kill containers
+on that node, such as `microk8s stop` or a MicroK8s upgrade.
+
 ### A pod is stuck because its node died
 
 A pod with an RBD disk cannot start elsewhere while the dead node still holds the disk: it stays
