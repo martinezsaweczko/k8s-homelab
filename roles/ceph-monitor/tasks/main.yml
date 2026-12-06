@@ -18,23 +18,52 @@
     executable: /bin/bash
   changed_when: false
 
-# Workaround for Ceph 20.2.2 + Python 3.14 bug (tracker.ceph.com/issues/70789)
+# Workaround for Ceph 20.2.x + Python 3.14 bug (tracker.ceph.com/issues/70789)
 # The C++ mgr code leaves an uncleaned AttributeError when NOTIFY_TYPES is missing,
-# which poisons subsequent Python module loads and breaks the dashboard.
-# This workaround adds a default NOTIFY_TYPES to the MgrModule base class.
-# Remove this task once ceph-mgr >= 20.2.3 (or 20.2.2-2.fc44) is available.
-- name: Apply NOTIFY_TYPES workaround for Ceph 20.2.2 + Python 3.14
-  become: true
-  ansible.builtin.lineinfile:
-    path: /usr/share/ceph/mgr/mgr_module.py
-    insertafter: '    MGR_POOL_NAME = ".mgr"'
-    line: '    NOTIFY_TYPES = []'
-    state: present
+# which poisons subsequent Python module loads: most mgr modules fail to load and
+# every mgr start records a burst of module crashes (RECENT_MGR_MODULE_CRASH).
+# It adds a default NOTIFY_TYPES to the MgrModule base class. A ceph-mgr package
+# upgrade restores mgr_module.py, so the patch is applied by an ExecStartPre
+# drop-in on every mgr start, not only when this role runs. Still present in 20.2.5.
+# Remove these tasks, the script and the drop-in once a fixed ceph-mgr ships.
+- name: NOTIFY_TYPES workaround for Ceph 20.2.x + Python 3.14
   when:
     - ansible_distribution == "Fedora"
     - ansible_distribution_major_version | int >= 44
-  register: notify_types_workaround
-  notify: Restart ceph-mgr daemon
+  tags: ceph-mgr-notify-types
+  become: true
+  block:
+    - name: Install the NOTIFY_TYPES patch script
+      ansible.builtin.copy:
+        src: ceph-mgr-notify-types-fix.sh
+        dest: /usr/local/sbin/ceph-mgr-notify-types-fix
+        owner: root
+        group: root
+        mode: "0755"
+
+    - name: Ensure the ceph-mgr drop-in directory exists
+      ansible.builtin.file:
+        path: /etc/systemd/system/ceph-mgr@.service.d
+        state: directory
+        mode: "0755"
+
+    - name: Run the NOTIFY_TYPES patch before every ceph-mgr start
+      ansible.builtin.copy:
+        content: |
+          # Managed by Ansible (ceph-monitor role). "-": never block the mgr start.
+          [Service]
+          ExecStartPre=-/usr/local/sbin/ceph-mgr-notify-types-fix
+        dest: /etc/systemd/system/ceph-mgr@.service.d/notify-types-fix.conf
+        owner: root
+        group: root
+        mode: "0644"
+      notify: Reload systemd for ceph-mgr drop-ins
+
+    - name: Apply the NOTIFY_TYPES patch now
+      ansible.builtin.command: /usr/local/sbin/ceph-mgr-notify-types-fix
+      register: notify_types_patch
+      changed_when: "'added NOTIFY_TYPES' in notify_types_patch.stdout"
+      notify: Restart ceph-mgr daemon
 
 - name: Ensure /etc/ceph exists
   become: true
