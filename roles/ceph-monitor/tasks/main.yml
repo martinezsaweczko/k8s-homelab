@@ -57,12 +57,7 @@
         owner: root
         group: root
         mode: "0644"
-      register: notify_types_dropin
-
-    - name: Reload systemd for the NOTIFY_TYPES drop-in
-      ansible.builtin.systemd:
-        daemon_reload: true
-      when: notify_types_dropin is changed
+      notify: Reload systemd for ceph-mgr drop-ins
 
     - name: Apply the NOTIFY_TYPES patch now
       ansible.builtin.command: /usr/local/sbin/ceph-mgr-notify-types-fix

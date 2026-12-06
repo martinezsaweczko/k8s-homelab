@@ -1,5 +1,11 @@
 ---
 # handlers for ceph-monitor role
+# Handlers run in the order they are defined here: reload systemd before any restart.
+
+- name: Reload systemd for ceph-mgr drop-ins
+  become: true
+  ansible.builtin.systemd:
+    daemon_reload: true
 
 - name: Restart ceph-mgr daemon
   become: true
