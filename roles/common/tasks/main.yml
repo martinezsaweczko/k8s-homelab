@@ -134,10 +134,47 @@
     dest: /etc/modules-load.d/kubernetes.conf
     mode: "0644"
 
-- name: Install Python dependencies for Ansible
-  ansible.builtin.pip:
-    name:
-      - pyyaml
-      - jsonpatch
-      - kubernetes
-    state: present
+# Python libraries for kubernetes.core (k8s, k8s_info) come from Fedora, not pip.
+# An unpinned `pip install` into /usr/local drifted per host (kubernetes 36.x on one,
+# 37.x on another) and shadowed Fedora's packages for every python3 user: the 37.x
+# client broke the ceph-mgr rook and k8sevents modules. kubernetes.core needs
+# kubernetes >= 24.2; Fedora ships 34.x.
+- name: Python dependencies for Ansible from Fedora packages
+  tags: python-deps
+  block:
+    - name: Install Python dependencies for Ansible
+      ansible.builtin.dnf:
+        name:
+          - python3-kubernetes
+          - python3-jsonpatch
+          - python3-pyyaml
+        state: present
+
+    - name: Find pip copies of them in /usr/local
+      ansible.builtin.find:
+        paths:
+          - "/usr/local/lib/python{{ ansible_python.version.major }}.{{ ansible_python.version.minor }}/site-packages"
+          - "/usr/local/lib64/python{{ ansible_python.version.major }}.{{ ansible_python.version.minor }}/site-packages"
+        patterns:
+          - "kubernetes-*.dist-info"
+          - "jsonpatch-*.dist-info"
+          - "PyYAML-*.dist-info"
+          - "pyyaml-*.dist-info"
+        file_type: directory
+      register: common_pip_copies
+
+    # Only what the find saw, so pip never touches the rpm-installed copies in /usr/lib.
+    # Their pip-only dependencies (pydantic, aiohttp, ...) stay: nothing imports them.
+    - name: Remove the pip copies so Python imports the Fedora packages
+      ansible.builtin.command:
+        argv:
+          - "{{ ansible_python.executable }}"
+          - -m
+          - pip
+          - uninstall
+          - -y
+          - "{{ item.path | basename | regex_replace('-[^-]+\\.dist-info$', '') }}"
+      loop: "{{ common_pip_copies.files }}"
+      loop_control:
+        label: "{{ item.path }}"
+      changed_when: true
