@@ -679,6 +679,29 @@
   run_once: true
   changed_when: false
 
+# ceph-mgr imports every module at start, enabled or not. rook and k8sevents need
+# Fedora's python3-kubernetes; the pip `kubernetes` in /usr/local (common role) is a
+# newer, pydantic-based release that shadows it, so both crash on every mgr start
+# (RECENT_MGR_MODULE_CRASH). Neither is used here. Read only at mgr start: it takes
+# effect on the next mgr restart.
+- name: Never load the unused rook and k8sevents mgr modules
+  become: true
+  ansible.builtin.shell: |
+    set -euo pipefail
+    want="{{ ceph_mgr_disabled_modules | join(',') }}"
+    have=$(ceph config get mgr mgr_disabled_modules)
+    if [ "$have" != "$want" ]; then
+      ceph config set mgr mgr_disabled_modules "$want"
+      echo changed
+    fi
+  args:
+    executable: /bin/bash
+  register: mgr_disabled_modules_set
+  changed_when: "'changed' in mgr_disabled_modules_set.stdout"
+  when: inventory_hostname == groups['ceph_monitors'][0]
+  run_once: true
+  tags: ceph-mgr-modules
+
 - name: Create or update dashboard admin user
   become: true
   vars:

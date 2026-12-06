@@ -4,6 +4,12 @@ ceph_version: "quincy"
 ceph_public_network: "172.26.20.0/24"
 ceph_cluster_network: "0.0.0.0/0"
 
+# mgr modules that ceph-mgr must never load (mgr_disabled_modules). rook and
+# k8sevents crash at import with the pip `kubernetes` client and are not used.
+ceph_mgr_disabled_modules:
+  - rook
+  - k8sevents
+
 # Dashboard configuration
 ceph_dashboard_ssl: false # Set to true to enable HTTPS
 ceph_dashboard_port: 8080 # Port for dashboard (8080 for HTTP, 8443 for HTTPS)
