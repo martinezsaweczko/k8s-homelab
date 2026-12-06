@@ -1,0 +1,5 @@
+# {{ ansible_managed }}
+runtime-endpoint: {{ crictl_runtime_endpoint }}
+image-endpoint: {{ crictl_image_endpoint }}
+timeout: {{ crictl_timeout }}
+debug: {{ crictl_debug | bool | lower }}

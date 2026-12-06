@@ -1,0 +1,16 @@
+---
+# crictl from the upstream cri-tools release. Keep the minor in step with the
+# Kubernetes (MicroK8s) minor: crictl targets the CRI of the same release.
+# Fedora's cri-tools package lags behind (1.29 on Fedora 44) and is removed.
+crictl_version: "v1.35.0"
+# sha256 of crictl-<version>-linux-amd64.tar.gz, from the release's .sha256 file
+crictl_sha256: "2e141e5b22cb189c40365a11807d69b76b9b3caced89fac2f4ec879408ce2177"
+crictl_arch: "amd64"
+crictl_install_dir: /usr/local/bin
+crictl_config_path: /etc/crictl.yaml
+
+# MicroK8s runs its own containerd; the usual /run/containerd socket does not exist.
+crictl_runtime_endpoint: "unix:///var/snap/microk8s/common/run/containerd.sock"
+crictl_image_endpoint: "{{ crictl_runtime_endpoint }}"
+crictl_timeout: 10
+crictl_debug: false
