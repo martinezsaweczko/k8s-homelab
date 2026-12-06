@@ -28,6 +28,12 @@
     - kubernetes
     - medik8s-labels
 
+- name: Install crictl for the MicroK8s containerd
+  import_playbook: crictl.yml
+  tags:
+    - kubernetes
+    - crictl
+
 - name: Setup MetalLB Load Balancer
   import_playbook: metallb.yml
   tags:

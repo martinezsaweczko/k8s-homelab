@@ -1,0 +1,8 @@
+---
+# Installs crictl on every node and points it at the MicroK8s containerd.
+- name: Install crictl
+  hosts: k8s_masters
+  gather_facts: false
+  become: true
+  roles:
+    - crictl

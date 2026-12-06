@@ -1,0 +1,77 @@
+---
+# crictl talks to the node's container runtime through CRI: list pods and
+# containers, read logs, pull or inspect images, as kubelet sees them.
+
+# Fedora's package is far behind the cluster and puts a second crictl on the PATH.
+- name: Remove Fedora's cri-tools package
+  ansible.builtin.dnf:
+    name: cri-tools
+    state: absent
+
+- name: Ensure the install directory exists
+  ansible.builtin.file:
+    path: "{{ crictl_install_dir }}"
+    state: directory
+    mode: "0755"
+
+- name: Read the installed crictl version
+  ansible.builtin.command: "{{ crictl_install_dir }}/crictl --version"
+  register: crictl_installed
+  changed_when: false
+  failed_when: false
+  check_mode: false
+
+- name: Install crictl {{ crictl_version }}
+  when: crictl_version not in (crictl_installed.stdout | default(''))
+  block:
+    - name: Create a download directory
+      ansible.builtin.tempfile:
+        state: directory
+        suffix: crictl
+      register: crictl_tmp
+
+    - name: Download crictl {{ crictl_version }}
+      ansible.builtin.get_url:
+        url: "https://github.com/kubernetes-sigs/cri-tools/releases/download/{{ crictl_version }}/crictl-{{ crictl_version }}-linux-{{ crictl_arch }}.tar.gz"
+        dest: "{{ crictl_tmp.path }}/crictl.tar.gz"
+        checksum: "sha256:{{ crictl_sha256 }}"
+        mode: "0600"
+
+    - name: Unpack crictl into {{ crictl_install_dir }}
+      ansible.builtin.unarchive:
+        src: "{{ crictl_tmp.path }}/crictl.tar.gz"
+        dest: "{{ crictl_install_dir }}"
+        remote_src: true
+        include:
+          - crictl
+        owner: root
+        group: root
+
+  always:
+    - name: Remove the download directory
+      ansible.builtin.file:
+        path: "{{ crictl_tmp.path }}"
+        state: absent
+      when: crictl_tmp.path is defined
+
+- name: Ensure crictl is owned by root and executable
+  ansible.builtin.file:
+    path: "{{ crictl_install_dir }}/crictl"
+    owner: root
+    group: root
+    mode: "0755"
+
+- name: Point crictl at the MicroK8s containerd
+  ansible.builtin.template:
+    src: crictl.yaml.j2
+    dest: "{{ crictl_config_path }}"
+    owner: root
+    group: root
+    mode: "0644"
+
+- name: Check that crictl reaches containerd
+  ansible.builtin.command: "{{ crictl_install_dir }}/crictl --config {{ crictl_config_path }} version"
+  register: crictl_check
+  changed_when: false
+  check_mode: false
+  failed_when: crictl_check.rc != 0 or 'RuntimeName' not in crictl_check.stdout
