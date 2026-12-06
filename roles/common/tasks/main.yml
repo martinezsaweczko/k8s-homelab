@@ -142,6 +142,13 @@
 - name: Python dependencies for Ansible from Fedora packages
   tags: python-deps
   block:
+    # The tasks below need the python facts. Gather them when the play did not
+    # (gather_facts: false, --start-at-task, ...), so a tagged run works on its own.
+    - name: Gather the Python facts
+      ansible.builtin.setup:
+        gather_subset: [min]
+      when: ansible_python is not defined
+
     - name: Install Python dependencies for Ansible
       ansible.builtin.dnf:
         name:
