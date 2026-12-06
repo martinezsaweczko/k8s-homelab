@@ -8,7 +8,7 @@
     name: cri-tools
     state: absent
 
-- name: Ensure {{ crictl_install_dir }} exists
+- name: Ensure the install directory exists
   ansible.builtin.file:
     path: "{{ crictl_install_dir }}"
     state: directory
