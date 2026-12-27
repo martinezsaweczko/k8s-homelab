@@ -1,6 +1,6 @@
 ---
 # Kubernetes Master node variables
-k8s_microk8s_channel: "1.35/stable"
+k8s_microk8s_channel: "1.36/stable"
 
 # Enable DNS for service discovery
 enable_dns: true
