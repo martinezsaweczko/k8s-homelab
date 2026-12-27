@@ -267,10 +267,11 @@ Seen on this cluster on 2026-11-29. Status checked that day: **no released Micro
 |----------|------------|----------|
 | 1.25 - 1.32 | 1.0.4 - 1.3.5 | No |
 | 1.33 | 1.3.5 | No, except builds from 2025-07-18 to 2025-08-13 (1.7.0) |
-| **1.34, 1.35, 1.36** | 1.8.0 - 1.8.1 | **Yes** |
+| **1.34 - 1.37** | 1.8.0 - 1.8.1 | **Yes** |
 
-Source: upstream issue #379. This cluster ran MicroK8s **v1.35.6 (snap revision 9072)**, where the
-sources pin k8s-dqlite 1.8.1. Upgrading to 1.36 does not help: it pins the same version.
+Source: upstream issue #379, and for 1.37 the k8s-dqlite version its branch pins (checked 2026-12-27).
+This cluster ran MicroK8s **v1.35.6 (snap revision 9072)** when it happened. Since 2026-12-27 it runs
+**v1.36.2 (snap revision 9092)**, which pins the same k8s-dqlite 1.8.1, so it is still affected.
 
 ### Symptoms
 

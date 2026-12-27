@@ -129,7 +129,7 @@ Available installation channels:
 - `stable` - Latest stable release (recommended)
 - `candidate` - Release candidate
 - `edge` - Latest development build
-- Version-specific (e.g., `1.28/stable`)
+- Version-specific (e.g., `1.36/stable`)
 
 Specify via `k8s_microk8s_channel` variable.
 
@@ -215,7 +215,7 @@ sudo snap refresh microk8s
 
 To specify a different channel:
 ```bash
-sudo snap refresh microk8s --channel=1.28/stable
+sudo snap refresh microk8s --channel=1.36/stable
 ```
 
 ## Performance Tuning
